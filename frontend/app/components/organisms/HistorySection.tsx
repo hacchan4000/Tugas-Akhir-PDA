@@ -553,8 +553,6 @@ export function HistorySection() {
                       label="Min (0–100%)"
                       variant="outlined"
                       type="number"
-                      min={0}
-                      max={100}
                       step="any"
                       placeholder="0"
                       value={confidenceMin}
@@ -564,8 +562,6 @@ export function HistorySection() {
                       label="Max (0–100%)"
                       variant="outlined"
                       type="number"
-                      min={0}
-                      max={100}
                       step="any"
                       placeholder="100"
                       value={confidenceMax}
