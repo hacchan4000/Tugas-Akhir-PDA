@@ -30,8 +30,8 @@ jobs:
           cache-dependency-path: 'backend/requirements.txt'
 
       - name: Install Dependencies
-        run: pip install -r requirements.txt uv
-        
+        run: pip install -r requirements.txt
+
       - name: Run Pytest Suite
         run: pytest -q
 
@@ -54,7 +54,7 @@ jobs:
           cache-dependency-path: 'backend/requirements.txt'
 
       - name: Install Dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt uv
 
       - name: Run Database Migrations
         env:
