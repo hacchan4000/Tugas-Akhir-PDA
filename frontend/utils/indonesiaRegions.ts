@@ -270,3 +270,266 @@ export const INDONESIA_REGIONS: RegionCoordinate[] = [
 export const INDONESIA_PROVINCES: string[] = Array.from(
   new Set(INDONESIA_REGIONS.map((region) => region.province))
 );
+
+// ---------------------------------------------------------------------------
+// Pencocokan wilayah hasil reverse geocoding (GPS) dengan daftar dropdown
+// ---------------------------------------------------------------------------
+
+// Nama provinsi dari Nominatim kadang memakai nama panjang/versi lama.
+const PROVINCE_ALIASES: Record<string, string> = {
+  'daerah khusus ibukota jakarta': 'DKI Jakarta',
+  'daerah khusus ibu kota jakarta': 'DKI Jakarta',
+  'jakarta raya': 'DKI Jakarta',
+  'dki jakarta': 'DKI Jakarta',
+  'daerah istimewa yogyakarta': 'DI Yogyakarta',
+  'di yogyakarta': 'DI Yogyakarta',
+  yogyakarta: 'DI Yogyakarta',
+  'bangka belitung': 'Kepulauan Bangka Belitung',
+  'kepulauan bangka belitung': 'Kepulauan Bangka Belitung',
+  'nanggroe aceh darussalam': 'Aceh',
+  'daerah istimewa aceh': 'Aceh',
+  'irian jaya': 'Papua',
+  'irian jaya barat': 'Papua Barat',
+};
+
+// Dicek berurutan; awalan terpanjang harus lebih dulu.
+const REGION_NAME_PREFIXES = [
+  'kota administrasi',
+  'kabupaten administrasi',
+  'kotamadya',
+  'kodya',
+  'kabupaten',
+  'kab',
+  'kota',
+];
+
+const EARTH_RADIUS_KM = 6371.0088;
+
+function normalizeFull(value: string): string {
+  return value
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function stripRegionPrefix(value: string): string {
+  for (const prefix of REGION_NAME_PREFIXES) {
+    if (value.startsWith(`${prefix} `)) {
+      return value.slice(prefix.length + 1).trim();
+    }
+  }
+  return value;
+}
+
+/**
+ * "Kabupaten Bandung (Soreang)" -> "bandung", "Kota Bogor" -> "bogor".
+ * Dipakai untuk mencocokkan nama dari Nominatim yang tidak selalu memakai
+ * awalan "Kota"/"Kabupaten" secara konsisten.
+ */
+export function normalizeRegionName(value: string): string {
+  return stripRegionPrefix(normalizeFull(value));
+}
+
+/**
+ * Petakan nama provinsi Nominatim ke nama provinsi di dropdown.
+ * Nama di luar daftar (mis. "California") dikembalikan apa adanya supaya
+ * lokasi luar Indonesia tetap bisa ditampilkan.
+ */
+export function resolveProvinceName(
+  raw: string | null | undefined
+): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+
+  const key = normalizeRegionName(trimmed);
+  const alias = PROVINCE_ALIASES[key];
+  if (alias) return alias;
+
+  const known = INDONESIA_PROVINCES.find(
+    (province) => normalizeRegionName(province) === key
+  );
+  return known ?? trimmed;
+}
+
+interface RegionIndexEntry {
+  region: RegionCoordinate;
+  full: Set<string>;
+  stripped: Set<string>;
+}
+
+function buildRegionIndex(): RegionIndexEntry[] {
+  return INDONESIA_REGIONS.map((region) => {
+    const full = new Set<string>();
+    const stripped = new Set<string>();
+
+    const add = (value: string) => {
+      const normalized = normalizeFull(value);
+      if (!normalized) return;
+      full.add(normalized);
+      stripped.add(stripRegionPrefix(normalized));
+    };
+
+    add(region.name);
+    // Teks dalam kurung biasanya nama ibu kota/kecamatan, mis.
+    // "Kabupaten Bogor (Cibinong / Puncak)" atau "Sofifi (Tidore Kepulauan)".
+    for (const match of region.name.matchAll(/\(([^)]*)\)/g)) {
+      for (const part of match[1].split('/')) {
+        add(part);
+      }
+    }
+
+    return { region, full, stripped };
+  });
+}
+
+const REGION_INDEX = buildRegionIndex();
+
+/**
+ * Cari daerah di dropdown yang cocok dengan salah satu nama dari Nominatim.
+ *
+ * Kandidat dievaluasi berurutan (kota -> kabupaten -> kecamatan -> desa).
+ * Untuk tiap kandidat, nama lengkap (awalan Kota/Kabupaten dipertahankan)
+ * dicoba lebih dulu supaya "Kabupaten Bandung" tidak tertukar dengan
+ * "Kota Bandung", baru kemudian nama tanpa awalan.
+ */
+export function findRegionByCandidates(
+  province: string | null,
+  candidates: readonly string[]
+): RegionCoordinate | null {
+  const provinceKey = province ? normalizeRegionName(province) : null;
+  const pool = provinceKey
+    ? REGION_INDEX.filter(
+        (entry) =>
+          normalizeRegionName(entry.region.province) === provinceKey
+      )
+    : REGION_INDEX;
+  if (pool.length === 0) return null;
+
+  for (const candidate of candidates) {
+    const fullKey = normalizeFull(candidate);
+    if (fullKey) {
+      const hit = pool.find((entry) => entry.full.has(fullKey));
+      if (hit) return hit.region;
+    }
+
+    const strippedKey = normalizeRegionName(candidate);
+    if (strippedKey) {
+      const hit = pool.find((entry) => entry.stripped.has(strippedKey));
+      if (hit) return hit.region;
+    }
+  }
+
+  return null;
+}
+
+export interface NearestRegionMatch {
+  region: RegionCoordinate;
+  distanceKm: number;
+}
+
+export interface NearestRegionOptions {
+  /** Batas jarak agar saran tidak menyesatkan. Default 75 km. */
+  maxDistanceKm?: number;
+  /** Batasi pencarian ke provinsi ini lebih dulu (kalau ada isinya). */
+  province?: string | null;
+}
+
+/** Jarak great-circle (km) antara dua koordinat. */
+export function haversineDistanceKm(
+  latitudeA: number,
+  longitudeA: number,
+  latitudeB: number,
+  longitudeB: number
+): number {
+  const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
+  const deltaLat = toRadians(latitudeB - latitudeA);
+  const deltaLon = toRadians(longitudeB - longitudeA);
+  const latA = toRadians(latitudeA);
+  const latB = toRadians(latitudeB);
+
+  const h =
+    Math.sin(deltaLat / 2) ** 2 +
+    Math.cos(latA) * Math.cos(latB) * Math.sin(deltaLon / 2) ** 2;
+
+  return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/**
+ * Daerah terdekat di dropdown. Dipakai ketika lokasi GPS tidak ada di daftar
+ * (atau geocoding gagal) supaya operator tetap dapat titik acuan terdekat.
+ */
+export function findNearestRegion(
+  latitude: number,
+  longitude: number,
+  { maxDistanceKm = 75, province = null }: NearestRegionOptions = {}
+): NearestRegionMatch | null {
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+
+  const provinceKey = province ? normalizeRegionName(province) : null;
+  const sameProvince = provinceKey
+    ? INDONESIA_REGIONS.filter(
+        (region) => normalizeRegionName(region.province) === provinceKey
+      )
+    : [];
+  const pool = sameProvince.length > 0 ? sameProvince : INDONESIA_REGIONS;
+
+  let best: NearestRegionMatch | null = null;
+  for (const region of pool) {
+    const distanceKm = haversineDistanceKm(
+      latitude,
+      longitude,
+      region.latitude,
+      region.longitude
+    );
+    if (!best || distanceKm < best.distanceKm) {
+      best = { region, distanceKm };
+    }
+  }
+
+  if (!best || best.distanceKm > maxDistanceKm) return null;
+  return best;
+}
+
+export interface GeocodedRegionInput {
+  province: string | null;
+  city: string | null;
+  district: string | null;
+  country: string | null;
+  countryCode: string | null;
+  latitude: number;
+  longitude: number;
+}
+
+/**
+ * Buat opsi "daerah" dari hasil geocoding ketika lokasinya tidak ada di
+ * dropdown. Untuk luar Indonesia, nama negara ditambahkan ke label supaya
+ * jelas bahwa titiknya bukan di Indonesia.
+ */
+export function buildGeocodedRegion({
+  province,
+  city,
+  district,
+  country,
+  countryCode,
+  latitude,
+  longitude,
+}: GeocodedRegionInput): RegionCoordinate | null {
+  const place = city ?? district ?? province;
+  if (!place) return null;
+
+  const isIndonesia = (countryCode ?? '').toLowerCase() === 'id';
+  const provinceName = province ?? country ?? 'Luar Indonesia';
+  const name = !isIndonesia && country ? `${place} (${country})` : place;
+
+  return {
+    id: `gps-${latitude.toFixed(5)}-${longitude.toFixed(5)}`,
+    province: provinceName,
+    name,
+    latitude,
+    longitude,
+  };
+}
+

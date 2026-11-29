@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { Suspense, useEffect } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Card from '@/app/components/atoms/Card';
 import { HistorySection } from '@/app/components/organisms/HistorySection';
 import { PredictionDetailModal } from '@/app/components/organisms/PredictionDetailModal';
@@ -12,12 +12,30 @@ import { useAuth } from '@/hooks/useAuth';
 import { useHist } from '@/hooks/useHist';
 import { formatPercent } from '@/utils/formatters';
 
-export default function HomePage() {
+function HomeFallback({ message }: { message: string }) {
+  return (
+    <main className="flex min-h-screen items-center justify-center bg-[#FFF8F7] p-8">
+      <Card bgColor="elevated" className="w-full max-w-[440px] text-center">
+        <p className="text-sm font-bold text-[#251918]">{message}</p>
+      </Card>
+    </main>
+  );
+}
+
+function HomeContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { isAuthenticated, loading: authLoading } = useAuth();
   const { total, latestPrediction, items, modelInfo, health } = useHist();
 
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('predict');
+  const activeTab: WorkspaceTab =
+    searchParams.get('tab') === 'history' ? 'history' : 'predict';
+
+  const handleTabChange = (nextTab: WorkspaceTab) => {
+    router.replace(nextTab === 'history' ? '/?tab=history' : '/', {
+      scroll: false,
+    });
+  };
 
   useEffect(() => {
     if (!authLoading && !isAuthenticated) {
@@ -27,15 +45,13 @@ export default function HomePage() {
 
   if (authLoading || !isAuthenticated) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-[#FFF8F7] p-8">
-        <Card bgColor="elevated" className="w-full max-w-[440px] text-center">
-          <p className="text-sm font-bold text-[#251918]">
-            {authLoading
-              ? 'Memeriksa sesi operator...'
-              : 'Mengalihkan ke halaman login...'}
-          </p>
-        </Card>
-      </main>
+      <HomeFallback
+        message={
+          authLoading
+            ? 'Memeriksa sesi operator...'
+            : 'Mengalihkan ke halaman login...'
+        }
+      />
     );
   }
 
@@ -43,7 +59,7 @@ export default function HomePage() {
 
   return (
     <div className="flex min-h-screen flex-col bg-[#FFF8F7]">
-      <TopNavbar activeTab={activeTab} onChangeTab={setActiveTab} />
+      <TopNavbar activeTab={activeTab} onChangeTab={handleTabChange} />
 
       <main className="mx-auto w-full max-w-7xl flex-1 space-y-8 px-4 py-8 sm:px-8">
         <section className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
@@ -131,5 +147,13 @@ export default function HomePage() {
 
       <PredictionDetailModal />
     </div>
+  );
+}
+
+export default function HomePage() {
+  return (
+    <Suspense fallback={<HomeFallback message="Memuat workspace..." />}>
+      <HomeContent />
+    </Suspense>
   );
 }

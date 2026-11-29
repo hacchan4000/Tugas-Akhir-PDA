@@ -8,3 +8,10 @@ export interface RegisterProps {
   email: string;
   password: string;
 }
+
+export interface UpdateProfilePayload {
+  name?: string;
+  email?: string;
+  current_password?: string;
+  new_password?: string;
+}

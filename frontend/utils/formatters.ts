@@ -62,6 +62,171 @@ export function formatCategoryLabel(value: string): string {
     .join(' ');
 }
 
+export type CategoryFieldKey =
+  | 'landslide_category'
+  | 'landslide_trigger'
+  | 'landslide_setting'
+  | 'location_accuracy';
+
+export interface GroupedCategoryOption {
+  value: string;
+  label: string;
+  group?: string;
+}
+
+const CATEGORY_GROUPS: Record<
+  CategoryFieldKey,
+  ReadonlyArray<{ group: string; values: readonly string[] }>
+> = {
+  landslide_category: [
+    {
+      group: 'Pergerakan Tanah & Lumpur',
+      values: [
+        'landslide',
+        'translational_slide',
+        'mudslide',
+        'debris_flow',
+        'earth_flow',
+        'lahar',
+      ],
+    },
+    {
+      group: 'Runtuhan Batuan & Tebing',
+      values: ['rock_fall', 'topple', 'riverbank_collapse'],
+    },
+    {
+      group: 'Pergerakan Lambat & Khusus',
+      values: ['creep', 'complex', 'snow_avalanche'],
+    },
+  ],
+  landslide_trigger: [
+    {
+      group: 'Cuaca & Hidrologi',
+      values: [
+        'downpour',
+        'rain',
+        'continuous_rain',
+        'monsoon',
+        'tropical_cyclone',
+        'flooding',
+        'snowfall_snowmelt',
+        'freeze_thaw',
+      ],
+    },
+    {
+      group: 'Geologi & Vulkanik',
+      values: ['earthquake', 'volcano', 'vibration'],
+    },
+    {
+      group: 'Aktivitas Manusia & Infrastruktur',
+      values: [
+        'construction',
+        'mining',
+        'leaking_pipe',
+        'dam_embankment_collapse',
+      ],
+    },
+  ],
+  landslide_setting: [
+    {
+      group: 'Lereng & Bentang Alam',
+      values: [
+        'natural_slope',
+        'deforested_slope',
+        'burned_area',
+        'bluff',
+        'above_river',
+        'above_coast',
+      ],
+    },
+    {
+      group: 'Jalan & Area Buatan',
+      values: [
+        'above_road',
+        'below_road',
+        'engineered_slope',
+        'retaining_wall',
+        'urban',
+        'mine',
+      ],
+    },
+  ],
+  location_accuracy: [
+    {
+      group: 'Tingkat Presisi',
+      values: [
+        'exact',
+        '1km',
+        '5km',
+        '10km',
+        '25km',
+        '50km',
+        '100km',
+        '250km',
+      ],
+    },
+  ],
+};
+
+// Urutan item paling bawah (`other` selalu terakhir)
+const TAIL_CATEGORY_VALUES: readonly string[] = [
+  'no_apparent_trigger',
+  'unknown',
+  'other',
+];
+
+export function getGroupedCategoryOptions(
+  field: CategoryFieldKey,
+  rawValues: readonly string[] | undefined
+): GroupedCategoryOption[] {
+  if (!rawValues || rawValues.length === 0) return [];
+
+  const available = new Set(rawValues);
+  const tailSet = new Set(TAIL_CATEGORY_VALUES);
+  const result: GroupedCategoryOption[] = [];
+
+  for (const section of CATEGORY_GROUPS[field]) {
+    for (const val of section.values) {
+      if (available.has(val) && !tailSet.has(val)) {
+        result.push({
+          value: val,
+          label: formatCategoryLabel(val),
+          group: section.group,
+        });
+        available.delete(val);
+      }
+    }
+  }
+
+  // Kalau backend nambah nilai baru di luar daftar grup, taruh sebelum bagian Lainnya
+  const uncategorized = Array.from(available)
+    .filter((val) => !tailSet.has(val))
+    .sort((a, b) =>
+      formatCategoryLabel(a).localeCompare(formatCategoryLabel(b), 'id')
+    );
+
+  for (const val of uncategorized) {
+    result.push({
+      value: val,
+      label: formatCategoryLabel(val),
+      group: 'Kategori Tambahan',
+    });
+  }
+
+  // Bagian paling bawah: Tidak Diketahui / Lainnya (`other` paling akhir)
+  for (const tailVal of TAIL_CATEGORY_VALUES) {
+    if (available.has(tailVal)) {
+      result.push({
+        value: tailVal,
+        label: formatCategoryLabel(tailVal),
+        group: 'Lainnya',
+      });
+    }
+  }
+
+  return result;
+}
+
 export function formatDateTimeID(iso: string | null | undefined): string {
   if (!iso) return '-';
   const date = new Date(iso);

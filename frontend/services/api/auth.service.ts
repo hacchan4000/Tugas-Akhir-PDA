@@ -1,4 +1,4 @@
-import { RegisterProps } from '@/model/Auth';
+import { RegisterProps, UpdateProfilePayload } from '@/model/Auth';
 import { User } from '@/model/User';
 import { ApiService } from './api.service';
 
@@ -30,6 +30,22 @@ export const AuthService = {
     return ApiService<User>({
       url: '/auth/me',
       method: 'GET',
+    });
+  },
+
+  updateProfile: (payload: UpdateProfilePayload): Promise<User> => {
+    return ApiService<User>({
+      url: '/auth/me',
+      method: 'PATCH',
+      body: payload,
+    });
+  },
+
+  deleteAccount: (password: string): Promise<void> => {
+    return ApiService<void>({
+      url: '/auth/me/delete',
+      method: 'POST',
+      body: { password },
     });
   },
 };

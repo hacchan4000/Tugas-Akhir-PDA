@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import User
+from app.db.models import InputData, Prediction, User
 
 
 def get_by_id(db: Session, user_id: int) -> User | None:
@@ -36,3 +36,27 @@ def update_password(db: Session, user: User, password_hash: str) -> User:
 
 def count(db: Session) -> int:
     return int(db.scalar(select(func.count()).select_from(User)) or 0)
+
+
+def delete_account(db: Session, user: User) -> None:
+    """Hapus akun + riwayat secara eksplisit (portabel SQLite/PostgreSQL).
+
+    `passive_deletes=True` di relationship hanya andal kalau database menegakkan
+    `ON DELETE CASCADE` (SQLite butuh PRAGMA). Menghapus anak secara eksplisit
+    membuat perilakunya sama di semua backend dan menghindari baris yatim.
+    """
+    input_ids = select(InputData.input_id).where(InputData.user_id == user.user_id)
+    db.execute(delete(Prediction).where(Prediction.input_id.in_(input_ids)))
+    db.execute(delete(InputData).where(InputData.user_id == user.user_id))
+    db.delete(user)
+    db.flush()
+
+
+__all__ = [
+    "count",
+    "create",
+    "delete_account",
+    "get_by_email",
+    "get_by_id",
+    "update_password",
+]

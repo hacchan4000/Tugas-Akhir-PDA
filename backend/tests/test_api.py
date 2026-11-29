@@ -17,9 +17,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.db.base import Base
-from app.db.models import Model, SarPriority, User
+from app.db.models import InputData, Model, Prediction, SarPriority, User
 from app.dependencies.deps import get_db, get_geocoding_service, get_model_service
 from app.main import create_app
+from app.services.geocoding_service import GeocodeResult
 from app.services.model_service import PredictionResult
 from app.utils.security import hash_password
 
@@ -79,6 +80,18 @@ class FakeModelService:
 class FakeGeocodingService:
     def reverse(self, latitude: float, longitude: float) -> tuple[str, str]:
         return "Jakarta, Indonesia", "success"
+
+    def reverse_details(self, latitude: float, longitude: float) -> GeocodeResult:
+        return GeocodeResult(
+            status="success",
+            province="DKI Jakarta",
+            city="Jakarta Pusat",
+            district="Menteng",
+            candidates=("Jakarta Pusat", "Menteng"),
+            display_name="Menteng, Jakarta Pusat, DKI Jakarta, Indonesia",
+            country="Indonesia",
+            country_code="id",
+        )
 
 
 @pytest.fixture()
@@ -143,6 +156,10 @@ def client() -> Iterator[TestClient]:
             ]
         )
         db.commit()
+
+    # Dipakai tes yang perlu memeriksa baris DB secara langsung (mis. memastikan
+    # riwayat ikut terhapus saat akun dihapus).
+    app.state.testing_session = testing_session
 
     test_client = TestClient(app)
     yield test_client
@@ -344,6 +361,68 @@ def test_export_csv_returns_attachment(client: TestClient) -> None:
     assert "medium" in text
 
 
+def test_reverse_geocode_requires_login(client: TestClient) -> None:
+    response = client.get(
+        "/api/v1/geocoding/reverse",
+        params={"latitude": -6.2, "longitude": 106.8},
+    )
+    assert response.status_code == 401
+
+
+def test_reverse_geocode_returns_structured_region(client: TestClient) -> None:
+    _login(client)
+    response = client.get(
+        "/api/v1/geocoding/reverse",
+        params={"latitude": -6.186486, "longitude": 106.834091},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "success"
+    assert body["province"] == "DKI Jakarta"
+    assert body["city"] == "Jakarta Pusat"
+    assert body["district"] == "Menteng"
+    assert body["is_indonesia"] is True
+    assert body["candidates"] == ["Jakarta Pusat", "Menteng"]
+    assert body["nama_wilayah"] == "Jakarta Pusat, Menteng, DKI Jakarta"
+
+
+def test_reverse_geocode_validates_coordinates(client: TestClient) -> None:
+    _login(client)
+    cases = (
+        ({"latitude": 100, "longitude": 106.8}, "latitude"),
+        ({"latitude": -6.2, "longitude": 200}, "longitude"),
+        ({"latitude": "abc", "longitude": 106.8}, "latitude"),
+    )
+    for params, field in cases:
+        response = client.get("/api/v1/geocoding/reverse", params=params)
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"][0]["field"] == field
+
+
+def test_reverse_geocode_reports_upstream_failure_without_http_error(
+    client: TestClient,
+) -> None:
+    """Kegagalan Nominatim bukan HTTP error: form tetap lanjut dengan koordinat."""
+    _login(client)
+
+    class FailingGeocodingService:
+        def reverse_details(self, latitude: float, longitude: float) -> GeocodeResult:
+            return GeocodeResult(status="error")
+
+    client.app.dependency_overrides[get_geocoding_service] = FailingGeocodingService
+
+    response = client.get(
+        "/api/v1/geocoding/reverse",
+        params={"latitude": -6.2, "longitude": 106.8},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "error"
+    assert body["province"] is None
+    assert body["city"] is None
+    assert body["is_indonesia"] is False
+
+
 def test_meta_options(client: TestClient) -> None:
     _login(client)
     response = client.get("/api/v1/meta/options")
@@ -495,3 +574,250 @@ def test_bearer_token_is_not_subject_to_csrf_check(client: TestClient) -> None:
     )
 
     assert response.status_code == 201, response.text
+
+
+# ---------------------------------------------------------------------------
+# Riwayat: sorting, filter kelompok, dan rentang confidence
+# ---------------------------------------------------------------------------
+class FakeVaryingModelService(FakeModelService):
+    """Prediksi bervariasi per payload supaya sorting/filter bisa diuji.
+
+    `latitude` dipakai sebagai selector deterministik: -1 -> medium, -2 ->
+    large, -3 -> small. Confidence ikut kelasnya.
+    """
+
+    _TABLE = {
+        1: ("medium", 0.55),
+        2: ("large", 0.9),
+        0: ("small", 0.2),
+    }
+
+    def predict_one(self, payload: dict[str, Any]) -> PredictionResult:
+        idx = int(abs(float(payload["latitude"]))) % 3
+        predicted, confidence = self._TABLE[idx]
+        sisa = (1 - confidence) / 2
+        return PredictionResult(
+            predicted_class=predicted,
+            confidence=confidence,
+            probabilities={
+                "small": confidence if predicted == "small" else sisa,
+                "medium": confidence if predicted == "medium" else sisa,
+                "large": confidence if predicted == "large" else sisa,
+            },
+        )
+
+
+def _seed_varied_history(client: TestClient) -> None:
+    client.app.dependency_overrides[get_model_service] = FakeVaryingModelService
+    for latitude in (-1.0, -2.0, -3.0):
+        response = client.post("/api/v1/predictions", json=_payload(latitude=latitude))
+        assert response.status_code == 201, response.text
+
+
+def test_history_sorts_by_confidence_both_directions(client: TestClient) -> None:
+    _login(client)
+    _seed_varied_history(client)
+
+    asc = client.get(
+        "/api/v1/predictions",
+        params={"sort_by": "confidence_score", "sort_dir": "asc", "page_size": 10},
+    )
+    assert asc.status_code == 200, asc.text
+    scores = [item["confidence_score"] for item in asc.json()["items"]]
+    assert scores == sorted(scores)
+    assert scores == pytest.approx([0.2, 0.55, 0.9])
+
+    desc = client.get(
+        "/api/v1/predictions",
+        params={"sort_by": "confidence_score", "sort_dir": "desc"},
+    ).json()
+    scores_desc = [item["confidence_score"] for item in desc["items"]]
+    assert scores_desc == pytest.approx([0.9, 0.55, 0.2])
+
+
+def test_history_sorts_text_alphabetically(client: TestClient) -> None:
+    _login(client)
+    _seed_varied_history(client)
+
+    body = client.get(
+        "/api/v1/predictions",
+        params={"sort_by": "predicted_class", "sort_dir": "asc"},
+    ).json()
+    classes = [item["predicted_class"] for item in body["items"]]
+    assert classes == sorted(classes)
+
+
+def test_history_group_filters_accept_repeated_params(client: TestClient) -> None:
+    _login(client)
+    _seed_varied_history(client)
+
+    # Filter kelompok: dua nilai sekaligus -> ?predicted_class=small&predicted_class=large
+    grouped = client.get(
+        "/api/v1/predictions",
+        params=[("predicted_class", "small"), ("predicted_class", "large")],
+    )
+    assert grouped.status_code == 200, grouped.text
+    assert grouped.json()["total"] == 2
+    assert {
+        item["predicted_class"] for item in grouped.json()["items"]
+    } == {"small", "large"}
+
+    single = client.get(
+        "/api/v1/predictions", params={"landslide_category": "landslide"}
+    ).json()
+    assert single["total"] == 3
+
+
+def test_history_sar_priority_filter_is_case_insensitive(client: TestClient) -> None:
+    """Kolom master menyimpan "Tinggi"; filter dari UI bisa huruf kecil."""
+    _login(client)
+    _seed_varied_history(client)
+
+    for value in ("Tinggi", "tinggi", "TINGGI"):
+        response = client.get(
+            "/api/v1/predictions", params={"sar_priority_level": value}
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["total"] == 1, f"filter {value!r} mengembalikan {body['total']}"
+        assert body["items"][0]["sar_priority_level"] == "Tinggi"
+
+
+def test_history_confidence_range_filter(client: TestClient) -> None:
+    _login(client)
+    _seed_varied_history(client)
+
+    body = client.get(
+        "/api/v1/predictions",
+        params={"confidence_min": 0.5, "confidence_max": 0.6},
+    ).json()
+    assert body["total"] == 1
+    assert body["items"][0]["confidence_score"] == pytest.approx(0.55)
+
+    invalid = client.get(
+        "/api/v1/predictions",
+        params={"confidence_min": 0.9, "confidence_max": 0.1},
+    )
+    assert invalid.status_code == 422
+    assert invalid.json()["detail"][0]["field"] == "confidence_min"
+
+
+def test_history_rejects_unknown_sort_field(client: TestClient) -> None:
+    _login(client)
+    response = client.get("/api/v1/predictions", params={"sort_by": "password_hash"})
+    assert response.status_code == 422
+    assert "pilihan" in response.json()["detail"][0]["message"]
+
+
+# ---------------------------------------------------------------------------
+# Profil operator: edit & hapus akun
+# ---------------------------------------------------------------------------
+def test_update_profile_name_and_email(client: TestClient) -> None:
+    _login(client)
+    response = client.patch(
+        "/api/v1/auth/me",
+        json={"name": "  Operator Diperbarui  ", "email": "baru@example.com"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["name"] == "Operator Diperbarui"
+    assert body["email"] == "baru@example.com"
+
+    me = client.get("/api/v1/auth/me")
+    assert me.json()["name"] == "Operator Diperbarui"
+    assert me.json()["email"] == "baru@example.com"
+
+
+def test_update_profile_password_requires_old_password(client: TestClient) -> None:
+    _login(client)
+
+    missing = client.patch(
+        "/api/v1/auth/me", json={"new_password": "password-baru-123"}
+    )
+    assert missing.status_code == 422
+
+    wrong = client.patch(
+        "/api/v1/auth/me",
+        json={
+            "current_password": "password-salah",
+            "new_password": "password-baru-123",
+        },
+    )
+    assert wrong.status_code == 400
+    assert "salah" in wrong.json()["detail"].lower()
+
+    ok = client.patch(
+        "/api/v1/auth/me",
+        json={
+            "current_password": PASSWORD,
+            "new_password": "password-baru-123",
+        },
+    )
+    assert ok.status_code == 200, ok.text
+
+    # Password lama tidak berlaku lagi, password baru bisa dipakai login.
+    client.post("/api/v1/auth/logout")
+    assert (
+        client.post(
+            "/api/v1/auth/login", json={"email": EMAIL_SATU, "password": PASSWORD}
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/api/v1/auth/login",
+            json={"email": EMAIL_SATU, "password": "password-baru-123"},
+        ).status_code
+        == 200
+    )
+
+
+def test_update_profile_rejects_duplicate_email(client: TestClient) -> None:
+    _login(client)
+    response = client.patch(
+        "/api/v1/auth/me", json={"email": EMAIL_DUA.upper()}
+    )
+    assert response.status_code == 409
+    assert "terdaftar" in response.json()["detail"].lower()
+
+
+def test_update_profile_rejects_empty_change(client: TestClient) -> None:
+    _login(client)
+    response = client.patch("/api/v1/auth/me", json={})
+    assert response.status_code == 422
+
+
+def test_delete_account_requires_correct_password(client: TestClient) -> None:
+    _login(client)
+    response = client.post(
+        "/api/v1/auth/me/delete", json={"password": "password-salah"}
+    )
+    assert response.status_code == 400
+    # Akun masih ada.
+    assert client.get("/api/v1/auth/me").status_code == 200
+
+
+def test_delete_account_removes_user_and_history(client: TestClient) -> None:
+    _login(client)
+    created = client.post("/api/v1/predictions", json=_payload())
+    assert created.status_code == 201, created.text
+    user_id = client.get("/api/v1/auth/me").json()["user_id"]
+
+    response = client.post("/api/v1/auth/me/delete", json={"password": PASSWORD})
+    assert response.status_code == 204, response.text
+    assert client.get("/api/v1/auth/me").status_code == 401
+
+    session_factory = client.app.state.testing_session
+    with session_factory() as db:
+        assert db.get(User, user_id) is None
+        assert (
+            db.query(InputData).filter(InputData.user_id == user_id).count() == 0
+        )
+        assert db.query(Prediction).count() == 0
+
+    # Email bisa didaftarkan ulang setelah akun dihapus.
+    again = client.post(
+        "/api/v1/auth/register",
+        json={"name": "Operator Baru", "email": EMAIL_SATU, "password": PASSWORD},
+    )
+    assert again.status_code == 201, again.text

@@ -3,6 +3,7 @@
 import React, { createContext, useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { showToast } from '@/app/components/atoms/toast';
+import { UpdateProfilePayload } from '@/model/Auth';
 import { User } from '@/model/User';
 import { AuthService } from '@/services/api/auth.service';
 import { getErrorMessage } from '@/utils/handleError';
@@ -15,6 +16,8 @@ interface AuthContextProps {
   register: (name: string, email: string, password: string) => Promise<User | null>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<User | null>;
+  updateProfile: (payload: UpdateProfilePayload) => Promise<User | null>;
+  deleteAccount: (password: string) => Promise<boolean>;
 }
 
 export const AuthContext = createContext<AuthContextProps>({
@@ -25,6 +28,8 @@ export const AuthContext = createContext<AuthContextProps>({
   register: async () => null,
   logout: async () => {},
   refreshUser: async () => null,
+  updateProfile: async () => null,
+  deleteAccount: async () => false,
 });
 
 export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
@@ -108,6 +113,37 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     }
   }, [router]);
 
+  const updateProfile = useCallback(
+    async (payload: UpdateProfilePayload): Promise<User | null> => {
+      try {
+        const updated = await AuthService.updateProfile(payload);
+        setUser(updated);
+        showToast('Profil berhasil diperbarui', 'success');
+        return updated;
+      } catch (error) {
+        showToast(getErrorMessage(error), 'error');
+        return null;
+      }
+    },
+    []
+  );
+
+  const deleteAccount = useCallback(
+    async (password: string): Promise<boolean> => {
+      try {
+        await AuthService.deleteAccount(password);
+        setUser(null);
+        showToast('Akun berhasil dihapus', 'success');
+        router.push('/login');
+        return true;
+      } catch (error) {
+        showToast(getErrorMessage(error), 'error');
+        return false;
+      }
+    },
+    [router]
+  );
+
   return (
     <AuthContext.Provider
       value={{
@@ -118,6 +154,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         register,
         logout,
         refreshUser,
+        updateProfile,
+        deleteAccount,
       }}
     >
       {children}

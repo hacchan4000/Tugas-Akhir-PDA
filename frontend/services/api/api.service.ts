@@ -24,8 +24,18 @@ interface RequestProps {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   headers?: Record<string, string>;
-  params?: Record<string, string | number | undefined | null>;
+  params?: QueryParams;
 }
+
+export type QueryParamValue =
+  | string
+  | number
+  | boolean
+  | undefined
+  | null
+  | ReadonlyArray<string | number>;
+
+export type QueryParams = Record<string, QueryParamValue>;
 
 export const DefaultHeaders: Record<string, string> = {
   Accept: 'application/json',
@@ -37,10 +47,7 @@ export function getApiBaseUrl(): string {
   return raw.replace(/\/+$/, '');
 }
 
-export function buildApiUrl(
-  path: string,
-  params?: Record<string, string | number | undefined | null>
-): string {
+export function buildApiUrl(path: string, params?: QueryParams): string {
   const baseUrl = getApiBaseUrl();
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const apiPath = normalizedPath.startsWith('/api/')
@@ -50,9 +57,17 @@ export function buildApiUrl(
   const searchParams = new URLSearchParams();
   if (params) {
     Object.entries(params).forEach(([key, value]) => {
-      if (value !== undefined && value !== null && String(value).trim() !== '') {
-        searchParams.set(key, String(value));
+      if (value === undefined || value === null) return;
+      if (Array.isArray(value)) {
+        // Filter kelompok dikirim sebagai parameter berulang: ?a=x&a=y
+        value.forEach((item) => {
+          const text = String(item).trim();
+          if (text !== '') searchParams.append(key, text);
+        });
+        return;
       }
+      const text = String(value).trim();
+      if (text !== '') searchParams.set(key, text);
     });
   }
 
@@ -148,7 +163,7 @@ export const ApiService = async <T = unknown>({
 
 export const ApiDownload = async (
   url: string,
-  params?: Record<string, string | number | undefined | null>
+  params?: QueryParams
 ): Promise<{ blob: Blob; filename: string }> => {
   const fullUrl = buildApiUrl(url, params);
   const response = await fetch(fullUrl, {

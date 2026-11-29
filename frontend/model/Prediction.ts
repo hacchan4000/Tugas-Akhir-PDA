@@ -48,4 +48,30 @@ export interface HistoryFilters {
   date_to?: string;
   region?: string;
   q?: string;
+  predicted_class?: string[];
+  landslide_category?: string[];
+  landslide_trigger?: string[];
+  landslide_setting?: string[];
+  location_accuracy?: string[];
+  sar_priority_level?: string[];
+  confidence_min?: number;
+  confidence_max?: number;
+  sort_by?: HistorySortField;
+  sort_dir?: SortDirection;
 }
+
+export type HistorySortField =
+  | 'prediction_id'
+  | 'event_date'
+  | 'prediction_date'
+  | 'nama_wilayah'
+  | 'landslide_category'
+  | 'landslide_trigger'
+  | 'landslide_setting'
+  | 'location_accuracy'
+  | 'predicted_class'
+  | 'confidence_score'
+  | 'sar_priority_level'
+  | 'model_name';
+
+export type SortDirection = 'asc' | 'desc';

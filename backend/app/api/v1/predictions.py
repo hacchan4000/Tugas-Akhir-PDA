@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 from datetime import date
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
@@ -27,10 +28,36 @@ from app.utils.errors import ApiValidationError
 
 router = APIRouter(prefix="/predictions", tags=["Predictions"])
 
+SortField = Literal[
+    "prediction_id",
+    "event_date",
+    "prediction_date",
+    "nama_wilayah",
+    "landslide_category",
+    "landslide_trigger",
+    "landslide_setting",
+    "location_accuracy",
+    "predicted_class",
+    "confidence_score",
+    "sar_priority_level",
+    "model_name",
+]
+SortDirection = Literal["asc", "desc"]
+
 DateFromQuery = Query(default=None, description="Filter awal tanggal kejadian (YYYY-MM-DD)")
 DateToQuery = Query(default=None, description="Filter akhir tanggal kejadian (YYYY-MM-DD)")
 RegionQuery = Query(default=None, max_length=255, description="Cari nama wilayah")
 SearchQuery = Query(default=None, max_length=100, description="Cari teks bebas")
+SortByQuery = Query(default="prediction_date", description="Kolom pengurutan")
+SortDirQuery = Query(default="desc", description="Arah pengurutan")
+PredictedClassFilter = Query(default=None, description="Filter skala (bisa diulang)")
+CategoryFilter = Query(default=None, description="Filter kategori longsor (bisa diulang)")
+TriggerFilter = Query(default=None, description="Filter pemicu longsor (bisa diulang)")
+SettingFilter = Query(default=None, description="Filter kondisi lingkungan (bisa diulang)")
+AccuracyFilter = Query(default=None, description="Filter akurasi lokasi (bisa diulang)")
+SarLevelFilter = Query(default=None, description="Filter prioritas SAR (bisa diulang)")
+ConfidenceMinQuery = Query(default=None, ge=0.0, le=1.0)
+ConfidenceMaxQuery = Query(default=None, ge=0.0, le=1.0)
 
 
 def _history_query(
@@ -41,11 +68,38 @@ def _history_query(
     date_to: date | None,
     region: str | None,
     q: str | None,
+    predicted_class: list[str] | None = None,
+    landslide_category: list[str] | None = None,
+    landslide_trigger: list[str] | None = None,
+    landslide_setting: list[str] | None = None,
+    location_accuracy: list[str] | None = None,
+    sar_priority_level: list[str] | None = None,
+    confidence_min: float | None = None,
+    confidence_max: float | None = None,
+    sort_by: str = "prediction_date",
+    sort_dir: str = "desc",
 ) -> HistoryQuery:
     if date_from and date_to and date_from > date_to:
         raise ApiValidationError.single(
             "date_to", "date_to tidak boleh lebih awal dari date_from"
         )
+    if (
+        confidence_min is not None
+        and confidence_max is not None
+        and confidence_min > confidence_max
+    ):
+        raise ApiValidationError.single(
+            "confidence_min",
+            "confidence_min tidak boleh lebih besar dari confidence_max",
+        )
+
+    def _clean(values: list[str] | None) -> tuple[str, ...]:
+        if not values:
+            return ()
+        return tuple(
+            sorted({value.strip().lower() for value in values if value.strip()})
+        )
+
     return HistoryQuery(
         page=page,
         page_size=page_size,
@@ -53,6 +107,16 @@ def _history_query(
         date_to=date_to,
         region=region.strip() if region else None,
         q=q.strip() if q else None,
+        predicted_class=_clean(predicted_class),
+        landslide_category=_clean(landslide_category),
+        landslide_trigger=_clean(landslide_trigger),
+        landslide_setting=_clean(landslide_setting),
+        location_accuracy=_clean(location_accuracy),
+        sar_priority_level=_clean(sar_priority_level),
+        confidence_min=confidence_min,
+        confidence_max=confidence_max,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
     )
 
 
@@ -64,6 +128,14 @@ def export_predictions(
     date_to: date | None = DateToQuery,
     region: str | None = RegionQuery,
     q: str | None = SearchQuery,
+    predicted_class: list[str] | None = PredictedClassFilter,
+    landslide_category: list[str] | None = CategoryFilter,
+    landslide_trigger: list[str] | None = TriggerFilter,
+    landslide_setting: list[str] | None = SettingFilter,
+    location_accuracy: list[str] | None = AccuracyFilter,
+    sar_priority_level: list[str] | None = SarLevelFilter,
+    confidence_min: float | None = ConfidenceMinQuery,
+    confidence_max: float | None = ConfidenceMaxQuery,
 ) -> StreamingResponse:
     query = _history_query(
         page=1,
@@ -72,6 +144,14 @@ def export_predictions(
         date_to=date_to,
         region=region,
         q=q,
+        predicted_class=predicted_class,
+        landslide_category=landslide_category,
+        landslide_trigger=landslide_trigger,
+        landslide_setting=landslide_setting,
+        location_accuracy=location_accuracy,
+        sar_priority_level=sar_priority_level,
+        confidence_min=confidence_min,
+        confidence_max=confidence_max,
     )
     items = HistoryService(db).iter_for_export(current_user.user_id, query)
     return StreamingResponse(
@@ -119,6 +199,16 @@ def list_predictions(
     date_to: date | None = DateToQuery,
     region: str | None = RegionQuery,
     q: str | None = SearchQuery,
+    predicted_class: list[str] | None = PredictedClassFilter,
+    landslide_category: list[str] | None = CategoryFilter,
+    landslide_trigger: list[str] | None = TriggerFilter,
+    landslide_setting: list[str] | None = SettingFilter,
+    location_accuracy: list[str] | None = AccuracyFilter,
+    sar_priority_level: list[str] | None = SarLevelFilter,
+    confidence_min: float | None = ConfidenceMinQuery,
+    confidence_max: float | None = ConfidenceMaxQuery,
+    sort_by: SortField = SortByQuery,
+    sort_dir: SortDirection = SortDirQuery,
 ) -> HistoryPage:
     query = _history_query(
         page=page,
@@ -127,6 +217,16 @@ def list_predictions(
         date_to=date_to,
         region=region,
         q=q,
+        predicted_class=predicted_class,
+        landslide_category=landslide_category,
+        landslide_trigger=landslide_trigger,
+        landslide_setting=landslide_setting,
+        location_accuracy=location_accuracy,
+        sar_priority_level=sar_priority_level,
+        confidence_min=confidence_min,
+        confidence_max=confidence_max,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
     )
     items, total = HistoryService(db).list(current_user.user_id, query)
     pages = math.ceil(total / page_size) if total else 0

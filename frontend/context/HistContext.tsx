@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useCallback, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useEffect, useRef, useState } from 'react';
 import { showToast } from '@/app/components/atoms/toast';
 import { useAuth } from '@/hooks/useAuth';
 import { HealthResponse, MetaOptions, ModelInfo } from '@/model/ModelInfo';
@@ -34,7 +34,7 @@ interface HistContextProps {
   createPrediction: (payload: PredictionCreate) => Promise<PredictionRead | null>;
   openDetail: (predictionId: number) => Promise<void>;
   closeDetail: () => void;
-  exportCsv: () => Promise<void>;
+  exportCsv: (overrideFilters?: HistoryFilters) => Promise<void>;
   refreshHealth: () => Promise<void>;
   refreshMetaAndModel: () => Promise<void>;
   setFilters: React.Dispatch<React.SetStateAction<HistoryFilters>>;
@@ -47,6 +47,8 @@ const DEFAULT_FILTERS: HistoryFilters = {
   date_to: '',
   region: '',
   q: '',
+  sort_by: 'prediction_date',
+  sort_dir: 'desc',
 };
 
 const OFFLINE_HEALTH: HealthResponse = {
@@ -105,6 +107,15 @@ export const HistProvider = ({ children }: { children: React.ReactNode }) => {
   const [metaOptions, setMetaOptions] = useState<MetaOptions | null>(null);
   const [modelInfo, setModelInfo] = useState<ModelInfo | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  // Menjaga agar respons lama tidak menimpa hasil pencarian terbaru saat
+  // pengguna mengetik cepat (real-time search).
+  const historyRequestRef = useRef(0);
+  // `fetchHistory` harus stabil supaya effect real-time tidak memicu loop.
+  const filtersRef = useRef(filters);
+
+  useEffect(() => {
+    filtersRef.current = filters;
+  }, [filters]);
 
   const refreshHealth = useCallback(async () => {
     try {
@@ -135,22 +146,27 @@ export const HistProvider = ({ children }: { children: React.ReactNode }) => {
   const fetchHistory = useCallback(
     async (overrideFilters?: HistoryFilters) => {
       if (!isAuthenticated) return;
-      const active = overrideFilters ?? filters;
+      const active = overrideFilters ?? filtersRef.current;
+      const requestId = ++historyRequestRef.current;
       setLoadingHistory(true);
       try {
         const res = await PredictionsService.list(active);
+        if (requestId !== historyRequestRef.current) return;
         setItems(res.items);
         setTotal(res.total);
         setPage(res.page);
         setPageSize(res.page_size);
         setPages(res.pages);
       } catch (error) {
+        if (requestId !== historyRequestRef.current) return;
         showToast(getErrorMessage(error), 'error');
       } finally {
-        setLoadingHistory(false);
+        if (requestId === historyRequestRef.current) {
+          setLoadingHistory(false);
+        }
       }
     },
-    [isAuthenticated, filters]
+    [isAuthenticated]
   );
 
   const createPrediction = useCallback(
@@ -193,17 +209,20 @@ export const HistProvider = ({ children }: { children: React.ReactNode }) => {
     setSelectedPrediction(null);
   }, []);
 
-  const exportCsv = useCallback(async () => {
-    setExportingCsv(true);
-    try {
-      await PredictionsService.exportCsv(filters);
-      showToast('File CSV riwayat prediksi berhasil diunduh', 'success');
-    } catch (error) {
-      showToast(getErrorMessage(error), 'error');
-    } finally {
-      setExportingCsv(false);
-    }
-  }, [filters]);
+  const exportCsv = useCallback(
+    async (overrideFilters?: HistoryFilters) => {
+      setExportingCsv(true);
+      try {
+        await PredictionsService.exportCsv(overrideFilters ?? filtersRef.current);
+        showToast('File CSV riwayat prediksi berhasil diunduh', 'success');
+      } catch (error) {
+        showToast(getErrorMessage(error), 'error');
+      } finally {
+        setExportingCsv(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     let active = true;

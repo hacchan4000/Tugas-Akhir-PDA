@@ -26,6 +26,16 @@ export const PredictionsService = {
         date_to: filters.date_to,
         region: filters.region,
         q: filters.q,
+        predicted_class: filters.predicted_class,
+        landslide_category: filters.landslide_category,
+        landslide_trigger: filters.landslide_trigger,
+        landslide_setting: filters.landslide_setting,
+        location_accuracy: filters.location_accuracy,
+        sar_priority_level: filters.sar_priority_level,
+        confidence_min: filters.confidence_min,
+        confidence_max: filters.confidence_max,
+        sort_by: filters.sort_by,
+        sort_dir: filters.sort_dir,
       },
     });
   },
@@ -43,6 +53,14 @@ export const PredictionsService = {
       date_to: filters.date_to,
       region: filters.region,
       q: filters.q,
+      predicted_class: filters.predicted_class,
+      landslide_category: filters.landslide_category,
+      landslide_trigger: filters.landslide_trigger,
+      landslide_setting: filters.landslide_setting,
+      location_accuracy: filters.location_accuracy,
+      sar_priority_level: filters.sar_priority_level,
+      confidence_min: filters.confidence_min,
+      confidence_max: filters.confidence_max,
     });
 
     const objectUrl = URL.createObjectURL(blob);

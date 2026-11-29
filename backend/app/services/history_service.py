@@ -25,6 +25,16 @@ class HistoryQuery:
     date_to: date | None = None
     region: str | None = None
     q: str | None = None
+    predicted_class: tuple[str, ...] = ()
+    landslide_category: tuple[str, ...] = ()
+    landslide_trigger: tuple[str, ...] = ()
+    landslide_setting: tuple[str, ...] = ()
+    location_accuracy: tuple[str, ...] = ()
+    sar_priority_level: tuple[str, ...] = ()
+    confidence_min: float | None = None
+    confidence_max: float | None = None
+    sort_by: str = "prediction_date"
+    sort_dir: str = "desc"
 
     def to_filters(self) -> HistoryFilters:
         return HistoryFilters(
@@ -32,6 +42,16 @@ class HistoryQuery:
             date_to=self.date_to,
             region=self.region,
             q=self.q,
+            predicted_class=self.predicted_class,
+            landslide_category=self.landslide_category,
+            landslide_trigger=self.landslide_trigger,
+            landslide_setting=self.landslide_setting,
+            location_accuracy=self.location_accuracy,
+            sar_priority_level=self.sar_priority_level,
+            confidence_min=self.confidence_min,
+            confidence_max=self.confidence_max,
+            sort_by=self.sort_by,
+            sort_dir=self.sort_dir,
         )
 
 

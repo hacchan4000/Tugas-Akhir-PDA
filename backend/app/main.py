@@ -63,6 +63,7 @@ _ERROR_MESSAGES: dict[str, str] = {
     "json_invalid": "body JSON tidak valid",
     "email_str": "format email tidak valid",
     "value_error": "nilai tidak valid",
+    "literal_error": "nilai tidak termasuk pilihan yang valid",
 }
 
 # Pesan bawaan Pydantic/email-validator yang perlu diterjemahkan walau tipenya

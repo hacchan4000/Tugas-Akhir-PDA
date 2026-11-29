@@ -10,11 +10,43 @@ from typing import Any
 from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.db.models import InputData, Model, Prediction
+from app.db.models import InputData, Model, Prediction, SarPriority
 
 # Jumlah baris per batch saat mengekspor riwayat. 500 baris cukup untuk
 # menyembunyikan latensi per-query tanpa menahan memori.
 EXPORT_BATCH_SIZE = 500
+
+# Whitelist kolom yang boleh dipakai `?sort_by=`. Kunci ini juga menjadi
+# kontrak untuk endpoint; nama di luar daftar tidak pernah menyentuh SQL.
+SORT_COLUMNS: dict[str, Any] = {
+    "prediction_id": Prediction.prediction_id,
+    "event_date": InputData.event_date,
+    "prediction_date": Prediction.prediction_date,
+    "nama_wilayah": InputData.nama_wilayah,
+    "landslide_category": InputData.landslide_category,
+    "landslide_trigger": InputData.landslide_trigger,
+    "landslide_setting": InputData.landslide_setting,
+    "location_accuracy": InputData.location_accuracy,
+    "predicted_class": Prediction.predicted_class,
+    "confidence_score": Prediction.confidence_score,
+    "sar_priority_level": SarPriority.sar_priority_level,
+    "model_name": Model.model_name,
+}
+
+# Kolom teks diurutkan case-insensitive dan NULL selalu di belakang, supaya
+# "Belum ada wilayah" tidak menumpuk di atas saat ascending.
+_TEXT_SORT_COLUMNS = frozenset(
+    {
+        "nama_wilayah",
+        "landslide_category",
+        "landslide_trigger",
+        "landslide_setting",
+        "location_accuracy",
+        "predicted_class",
+        "sar_priority_level",
+        "model_name",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +57,30 @@ class HistoryFilters:
     date_to: date | None = None
     region: str | None = None
     q: str | None = None
+    # Filter kelompok (multi-nilai). Tuple dipakai supaya dataclass tetap hashable.
+    predicted_class: tuple[str, ...] = ()
+    landslide_category: tuple[str, ...] = ()
+    landslide_trigger: tuple[str, ...] = ()
+    landslide_setting: tuple[str, ...] = ()
+    location_accuracy: tuple[str, ...] = ()
+    sar_priority_level: tuple[str, ...] = ()
+    confidence_min: float | None = None
+    confidence_max: float | None = None
+    sort_by: str = "prediction_date"
+    sort_dir: str = "desc"
+
+
+def _apply_in(stmt: Select[Any], column: Any, values: tuple[str, ...]) -> Select[Any]:
+    """Filter `IN` yang case-insensitive di kedua sisi.
+
+    Nilai filter sudah di-lowercase oleh API, sedangkan kolom master menyimpan
+    label berkapital (mis. ``sar_priority_level = "Rendah"``). Tanpa ``lower()``
+    di sisi kolom, filter prioritas SAR akan selalu mengembalikan nol baris —
+    bug senyap yang sulit dilacak dari UI.
+    """
+    if not values:
+        return stmt
+    return stmt.where(func.lower(column).in_(values))
 
 
 def _like_pattern(text: str) -> str:
@@ -64,6 +120,20 @@ def _apply_filters(stmt: Select[Any], filters: HistoryFilters) -> Select[Any]:
                 Prediction.predicted_class.ilike(pattern, escape="\\"),
             )
         )
+    stmt = _apply_in(stmt, Prediction.predicted_class, filters.predicted_class)
+    stmt = _apply_in(
+        stmt, InputData.landslide_category, filters.landslide_category
+    )
+    stmt = _apply_in(stmt, InputData.landslide_trigger, filters.landslide_trigger)
+    stmt = _apply_in(stmt, InputData.landslide_setting, filters.landslide_setting)
+    stmt = _apply_in(stmt, InputData.location_accuracy, filters.location_accuracy)
+    stmt = _apply_in(
+        stmt, SarPriority.sar_priority_level, filters.sar_priority_level
+    )
+    if filters.confidence_min is not None:
+        stmt = stmt.where(Prediction.confidence_score >= filters.confidence_min)
+    if filters.confidence_max is not None:
+        stmt = stmt.where(Prediction.confidence_score <= filters.confidence_max)
     return stmt
 
 
@@ -72,11 +142,39 @@ def _base_query(user_id: int, filters: HistoryFilters) -> Select[Any]:
         select(Prediction, InputData, Model)
         .join(InputData, Prediction.input_id == InputData.input_id)
         .join(Model, Prediction.model_id == Model.model_id)
+        # Left join supaya filter/urut `sar_priority_level` bisa dipakai tanpa
+        # membuang baris yang entri master SAR-nya belum ada.
+        .outerjoin(
+            SarPriority,
+            Prediction.predicted_class == SarPriority.predicted_class,
+        )
         .where(InputData.user_id == user_id)
         # Hindari N+1 saat HistoryService memetakan sar_priority per baris.
         .options(selectinload(Prediction.sar_priority))
     )
     return _apply_filters(stmt, filters)
+
+
+def _order_by(filters: HistoryFilters) -> list[Any]:
+    column = SORT_COLUMNS.get(filters.sort_by, Prediction.prediction_date)
+    if filters.sort_by in _TEXT_SORT_COLUMNS:
+        column = func.lower(column)
+
+    # NULL selalu di belakang, baik ASC maupun DESC. Perilaku bawaan berbeda
+    # antar-database (PostgreSQL: ASC -> NULLS LAST, DESC -> NULLS FIRST;
+    # SQLite: kebalikannya), jadi jangan bergantung pada default. Ekspresi
+    # boolean ini portabel dan tidak butuh klausa `NULLS LAST` (yang baru
+    # didukung SQLite versi tertentu).
+    null_rank = column.is_(None).asc()
+    direction = column.asc() if filters.sort_dir == "asc" else column.desc()
+    # Tie-breaker stabil: tanpa ini dua baris dengan nilai sama bisa berpindah
+    # halaman saat paginasi.
+    tie = (
+        Prediction.prediction_id.asc()
+        if filters.sort_dir == "asc"
+        else Prediction.prediction_id.desc()
+    )
+    return [null_rank, direction, tie]
 
 
 def list_for_user(
@@ -89,7 +187,7 @@ def list_for_user(
 ) -> list[tuple[Prediction, InputData, Model]]:
     stmt = (
         _base_query(user_id, filters)
-        .order_by(Prediction.prediction_date.desc(), Prediction.prediction_id.desc())
+        .order_by(*_order_by(filters))
         .offset((page - 1) * page_size)
         .limit(page_size)
     )
@@ -98,9 +196,15 @@ def list_for_user(
 
 def count_for_user(db: Session, user_id: int, filters: HistoryFilters) -> int:
     stmt = (
-        select(func.count())
+        # COUNT DISTINCT: outer join ke `sar_priorities` tidak boleh
+        # menggandakan hitungan bila master berubah.
+        select(func.count(func.distinct(Prediction.prediction_id)))
         .select_from(Prediction)
         .join(InputData, Prediction.input_id == InputData.input_id)
+        .outerjoin(
+            SarPriority,
+            Prediction.predicted_class == SarPriority.predicted_class,
+        )
         .where(InputData.user_id == user_id)
     )
     stmt = _apply_filters(stmt, filters)

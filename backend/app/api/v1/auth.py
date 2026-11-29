@@ -9,9 +9,18 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from app.config import Settings
 from app.dependencies.deps import AppSettings, CurrentUser, DbSession, LoginLimiterDep
-from app.schemas.auth import LoginRequest, RegisterRequest, UserResponse
+from app.schemas.auth import (
+    DeleteAccountRequest,
+    LoginRequest,
+    RegisterRequest,
+    UpdateProfileRequest,
+    UserResponse,
+)
 from app.services import auth_service
-from app.services.auth_service import EmailAlreadyRegisteredError
+from app.services.auth_service import (
+    EmailAlreadyRegisteredError,
+    InvalidCurrentPasswordError,
+)
 from app.utils.security import create_access_token
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
@@ -123,6 +132,59 @@ def logout(
 @router.get("/me", response_model=UserResponse)
 def me(current_user: CurrentUser) -> UserResponse:
     return UserResponse.model_validate(current_user)
+
+
+@router.patch("/me", response_model=UserResponse, summary="Ubah nama/email/password")
+def update_me(
+    payload: UpdateProfileRequest,
+    current_user: CurrentUser,
+    db: DbSession,
+) -> UserResponse:
+    try:
+        user = auth_service.update_profile(
+            db,
+            current_user,
+            name=payload.name,
+            email=str(payload.email) if payload.email is not None else None,
+            current_password=payload.current_password,
+            new_password=payload.new_password,
+        )
+    except InvalidCurrentPasswordError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from None
+    except EmailAlreadyRegisteredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from None
+    return UserResponse.model_validate(user)
+
+
+@router.post(
+    "/me/delete",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Hapus akun operator beserta riwayatnya",
+)
+def delete_me(
+    payload: DeleteAccountRequest,
+    response: Response,
+    current_user: CurrentUser,
+    db: DbSession,
+    settings: AppSettings,
+) -> None:
+    try:
+        auth_service.delete_account(db, current_user, payload.password)
+    except InvalidCurrentPasswordError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from None
+    response.delete_cookie(
+        key=settings.COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite=settings.COOKIE_SAMESITE,
+        secure=settings.COOKIE_SECURE,
+    )
 
 
 __all__ = ["router"]

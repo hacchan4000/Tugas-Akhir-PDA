@@ -15,6 +15,7 @@ backend/
 │   │   ├── router.py           # Agregator prefix /api/v1
 │   │   └── v1/
 │   │       ├── auth.py         # POST /login, POST /logout, GET /me
+│   │       ├── geocoding.py    # GET /geocoding/reverse (GPS -> provinsi/kota)
 │   │       ├── meta.py         # GET /meta/options
 │   │       ├── predictions.py  # POST /, GET /export, GET /, GET /{id}
 │   │       ├── model_info.py   # GET /model/info
@@ -26,7 +27,7 @@ backend/
 │   │   ├── models/             # user, model, sar_priority, input_data, prediction
 │   │   └── repositories/       # user_repo, model_repo, prediction_repo
 │   ├── dependencies/deps.py    # get_db, get_current_user, get_model_service
-│   ├── schemas/                # auth, prediction, history, model_info
+│   ├── schemas/                # auth, prediction, history, model_info, geocoding
 │   ├── services/               # auth, model, prediction, geocoding, history, export
 │   └── utils/                  # security (bcrypt+PyJWT), sar, errors, rate_limit
 ├── migrations/                 # Alembic: 001_initial_schema, 002_seed_sar_priorities
@@ -111,6 +112,7 @@ uvicorn app.main:app --reload
 | POST | `/auth/logout` | ya | hapus cookie |
 | GET | `/auth/me` | ya | profil operator |
 | GET | `/meta/options` | ya | opsi dropdown + batas koordinat dari `model_meta.json` |
+| GET | `/geocoding/reverse` | ya | reverse geocoding `latitude`/`longitude` -> provinsi, kota/kabupaten, kandidat nama (Nominatim, throttle 1 req/detik) |
 | POST | `/predictions` | ya | prediksi + simpan `input_data` & `predictions` |
 | GET | `/predictions` | ya | riwayat terpaginasi (`page`, `page_size`, filter tanggal/wilayah/`q`) |
 | GET | `/predictions/export` | ya | CSV seluruh hasil filter (`riwayat_prediksi.csv`) |
@@ -122,6 +124,12 @@ Error validasi selalu `422` dengan bentuk:
 ```json
 {"detail": [{"field": "latitude", "message": "nilai di atas batas maksimum"}]}
 ```
+
+`/geocoding/reverse` tetap membalas `200` saat Nominatim gagal dan menandainya
+lewat `status` (`success`, `not_found`, `error`) agar form bisa lanjut memakai
+koordinat GPS. Field `candidates` memuat semua nama kota/kabupaten/kecamatan
+dari Nominatim (urut prioritas); frontend memakainya untuk mencocokkan dropdown
+wilayah, termasuk nama alternatif di dalam tanda kurung.
 
 ## Tes
 
