@@ -30,4 +30,3 @@ geopy==2.5.0
 # --- Testing (scikit-learn HANYA dipakai sebagai pembanding di tests/) ---
 pytest==9.1.0
 httpx2==2.16.0
-scikit-learn==1.9.1

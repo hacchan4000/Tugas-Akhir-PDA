@@ -30,7 +30,7 @@ jobs:
           cache-dependency-path: 'backend/requirements.txt'
 
       - name: Install Dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt -r requirements-dev.txt
 
       - name: Run Pytest Suite
         run: pytest -q
