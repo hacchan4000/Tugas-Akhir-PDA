@@ -1,7 +1,5 @@
 venv
 .venv
-tests
-scripts
 __pycache__
 *.pyc
 .pytest_cache
